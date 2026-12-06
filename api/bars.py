@@ -199,14 +199,19 @@ def parse_bars(js):
     return []
 
 
-def fetch_bars(client, symbol, timespan, count):
+def fetch_bars(client, symbol, timespan, count, start_ms=None, end_ms=None):
     cats = ["US_ETF", "US_STOCK"] if symbol in ETF_FIRST \
         else ["US_STOCK", "US_ETF"]
+    kwargs = {}
+    if start_ms is not None:
+        kwargs["start_time"] = start_ms
+    if end_ms is not None:
+        kwargs["end_time"] = end_ms
     last_status = None
     for cat in cats:
         try:
             res = client.market_data.get_history_bar(
-                symbol, cat, timespan, count)
+                symbol, cat, timespan, count, **kwargs)
         except TypeError:
             res = client.market_data.get_history_bar(
                 symbol, cat, timespan)
@@ -358,6 +363,24 @@ class handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "timespan が不正"})
         count = max(1, min(MAX_COUNT, count))
 
+        def _ms(name):
+            v = q.get(name, [""])[0].strip()
+            if not v:
+                return None
+            try:
+                return int(v)
+            except ValueError:
+                pass
+            try:
+                dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return int(dt.timestamp() * 1000)
+            except ValueError:
+                return None
+        start_ms = _ms("start")
+        end_ms = _ms("end")
+
         record, source = load_stored_token()
         if record is None:
             return self._send(200, {
@@ -382,13 +405,15 @@ class handler(BaseHTTPRequestHandler):
         for s in symbols:
             ts = time.time()
             try:
-                raw = fetch_bars(client, s, timespan, count)
+                raw = fetch_bars(client, s, timespan, count,
+                                 start_ms, end_ms)
                 result[s] = {"bars": normalize(raw)}
             except Exception as e:
                 result[s] = {"error": sanitize(e)}
                 kinds[s] = classify_error(e)
             per_symbol[s] = int((time.time() - ts) * 1000)
-        out = {"timespan": timespan, "count": count, "data": result,
+        out = {"timespan": timespan, "count": count,
+               "start": start_ms, "end": end_ms, "data": result,
                "token": {"source": source,
                          "hash": token_hash(record["token"]),
                          "expires": record.get("expires", 0)},
