@@ -302,6 +302,23 @@ def fetch_snapshot(client, symbols):
     return res.json()
 
 
+def fetch_option_bars(client, symbols, timespan, count,
+                      start_ms=None, end_ms=None):
+    """オプション契約の過去足（読み取り専用）。応答の構造が未知なので
+    生JSONをそのまま返す"""
+    kwargs = {}
+    if start_ms is not None:
+        kwargs["start_time"] = start_ms
+    if end_ms is not None:
+        kwargs["end_time"] = end_ms
+    res = client.option_market_data.get_option_history_bars(
+        symbols, "US_OPTION", timespan, str(count), **kwargs)
+    status = getattr(res, "status_code", None)
+    if status != 200:
+        raise RuntimeError(f"オプション過去足が取得できません (HTTP {status})")
+    return res.json()
+
+
 def classify_error(e):
     msg = str(e).lower()
     code = str(getattr(e, "error_code", "") or
@@ -344,6 +361,8 @@ class handler(BaseHTTPRequestHandler):
             return self._do_contracts(q, t0)
         if mode == "snapshot":
             return self._do_snapshot(q, t0)
+        if mode == "option_bars":
+            return self._do_option_bars(q, t0)
         return self._do_bars(q, t0)
 
     def _do_bars(self, q, t0):
@@ -526,6 +545,58 @@ class handler(BaseHTTPRequestHandler):
                    "count": len(items), "pages": pages, "data": items}
         except Exception as e:
             out = {"mode": "contracts", "error": sanitize(e),
+                   "kind": classify_error(e)}
+        out["token"] = {"source": source,
+                        "hash": token_hash(record["token"]),
+                        "expires": record.get("expires", 0)}
+        out["timing"] = {"fetch_ms": int((time.time() - ts) * 1000),
+                         "total_ms": int((time.time() - t0) * 1000)}
+        return self._send(200, out)
+
+    def _do_option_bars(self, q, t0):
+        symbols = [s.strip().upper()
+                   for s in q.get("symbols", [""])[0].split(",")
+                   if s.strip()]
+        timespan = q.get("timespan", ["D"])[0].upper()
+        try:
+            count = int(q.get("count", ["200"])[0])
+        except ValueError:
+            count = 200
+        if not symbols or len(symbols) > MAX_SNAPSHOT_SYMBOLS:
+            return self._send(400, {"error": "symbols が不正"})
+        if timespan not in ALLOWED_TIMESPANS:
+            return self._send(400, {"error": "timespan が不正"})
+        count = max(1, min(MAX_COUNT, count))
+
+        def _ms(name):
+            v = q.get(name, [""])[0].strip()
+            if not v:
+                return None
+            try:
+                return int(v)
+            except ValueError:
+                pass
+            try:
+                dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return int(dt.timestamp() * 1000)
+            except ValueError:
+                return None
+        start_ms = _ms("start")
+        end_ms = _ms("end")
+        client, source, record, err = self._client_or_error(t0)
+        if err is not None:
+            return err
+        ts = time.time()
+        try:
+            data = fetch_option_bars(client, symbols, timespan, count,
+                                     start_ms, end_ms)
+            out = {"mode": "option_bars", "symbols": symbols,
+                   "timespan": timespan, "count": count,
+                   "start": start_ms, "end": end_ms, "data": data}
+        except Exception as e:
+            out = {"mode": "option_bars", "error": sanitize(e),
                    "kind": classify_error(e)}
         out["token"] = {"source": source,
                         "hash": token_hash(record["token"]),
