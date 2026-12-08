@@ -51,6 +51,7 @@ MAX_COUNT = 1200
 MAX_SNAPSHOT_SYMBOLS = 20
 MAX_PAGES = 6
 MAX_PAGE_SIZE = 1000
+SYMBOL_RE = re.compile(r"^[A-Z]{1,6}(\.[A-Z])?$")
 
 TOKEN_KEY = "webull_token_v1"
 TOKEN_DIR = "/tmp/webull-token"
@@ -319,6 +320,37 @@ def fetch_option_bars(client, symbols, timespan, count,
     return res.json()
 
 
+def fetch_bars_ext(client, symbol, count, start_ms, end_ms, sessions):
+    """任意銘柄の1分足を trading_sessions 付きで取る（US_STOCK固定）。
+    sessions の渡し方（文字列→リスト→無し）を順に試し、最初に成功した
+    形で (rows, variant) を返す。全滅なら例外。"""
+    variants = []
+    if sessions:
+        variants.append(("str", {"trading_sessions": sessions}))
+        variants.append(("list", {"trading_sessions":
+                                  [s.strip() for s in sessions.split(",")
+                                   if s.strip()]}))
+    variants.append(("none", {}))
+    attempts = []
+    for name, kw in variants:
+        try:
+            res = client.market_data.get_history_bar(
+                symbol, "US_STOCK", "M1", count,
+                start_time=start_ms, end_time=end_ms, **kw)
+        except TypeError as e:
+            attempts.append(f"{name}: TypeError {sanitize(e)}")
+            continue
+        status = getattr(res, "status_code", None)
+        if status == 200:
+            rows = parse_bars(res.json())
+            if rows:
+                return rows, name
+            attempts.append(f"{name}: HTTP 200 だが0行")
+        else:
+            attempts.append(f"{name}: HTTP {status}")
+    raise RuntimeError("データなし (" + "; ".join(attempts) + ")")
+
+
 def classify_error(e):
     msg = str(e).lower()
     code = str(getattr(e, "error_code", "") or
@@ -363,6 +395,8 @@ class handler(BaseHTTPRequestHandler):
             return self._do_snapshot(q, t0)
         if mode == "option_bars":
             return self._do_option_bars(q, t0)
+        if mode == "bars_ext":
+            return self._do_bars_ext(q, t0)
         return self._do_bars(q, t0)
 
     def _do_bars(self, q, t0):
@@ -603,6 +637,78 @@ class handler(BaseHTTPRequestHandler):
                         "expires": record.get("expires", 0)}
         out["timing"] = {"fetch_ms": int((time.time() - ts) * 1000),
                          "total_ms": int((time.time() - t0) * 1000)}
+        return self._send(200, out)
+
+    def _do_bars_ext(self, q, t0):
+        # 任意銘柄・1分足・プレ込み（オプションウォッチ検算専用の追加モード）。
+        # 既存モードの19銘柄制限は通さない。start/end は必須。
+        symbols = [s.strip().upper()
+                   for s in q.get("symbols", [""])[0].split(",")
+                   if s.strip()]
+        try:
+            count = int(q.get("count", ["1200"])[0])
+        except ValueError:
+            count = 1200
+        count = max(1, min(MAX_COUNT, count))
+        sessions = q.get("sessions", ["PRE,RTH"])[0].strip() or "PRE,RTH"
+        if not symbols or len(symbols) > MAX_SYMBOLS:
+            return self._send(400, {"error": "symbols が不正"})
+        bad = [s for s in symbols if not SYMBOL_RE.match(s)]
+        if bad:
+            return self._send(400, {"error": f"銘柄形式が不正: {bad}"})
+
+        def _ms(name):
+            v = q.get(name, [""])[0].strip()
+            if not v:
+                return None
+            try:
+                return int(v)
+            except ValueError:
+                pass
+            try:
+                dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return int(dt.timestamp() * 1000)
+            except ValueError:
+                return None
+        start_ms = _ms("start")
+        end_ms = _ms("end")
+        if start_ms is None or end_ms is None:
+            return self._send(400, {"error": "start/end が必須"})
+        client, source, record, err = self._client_or_error(t0)
+        if err is not None:
+            return err
+        result = {}
+        per_symbol = {}
+        kinds = {}
+        for s in symbols:
+            ts = time.time()
+            try:
+                raw, variant = fetch_bars_ext(
+                    client, s, count, start_ms, end_ms, sessions)
+                bars = normalize(raw)
+                result[s] = {"bars": bars,
+                             "meta": {"variant": variant,
+                                      "n_bars": len(bars),
+                                      "first_t": bars[0]["t"] if bars
+                                      else None,
+                                      "last_t": bars[-1]["t"] if bars
+                                      else None}}
+            except Exception as e:
+                result[s] = {"error": sanitize(e)}
+                kinds[s] = classify_error(e)
+            per_symbol[s] = int((time.time() - ts) * 1000)
+        out = {"mode": "bars_ext", "timespan": "M1", "count": count,
+               "sessions": sessions,
+               "start": start_ms, "end": end_ms, "data": result,
+               "token": {"source": source,
+                         "hash": token_hash(record["token"]),
+                         "expires": record.get("expires", 0)},
+               "timing": {"per_symbol_ms": per_symbol,
+                          "total_ms": int((time.time() - t0) * 1000)}}
+        if kinds:
+            out["error_kinds"] = kinds
         return self._send(200, out)
 
     def _do_snapshot(self, q, t0):
