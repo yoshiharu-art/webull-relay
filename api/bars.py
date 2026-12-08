@@ -41,8 +41,21 @@ from urllib.parse import parse_qs, urlparse
 
 ALLOWED_SYMBOLS = {
     "SPY", "QQQ", "IWM", "DIA", "SOXX",
-    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA",
-    "AMD", "AVGO", "NFLX", "PLTR", "COIN", "MSTR", "JPM",
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL",
+    "META", "TSLA", "AMD", "AVGO", "NFLX",
+    "PLTR", "COIN", "MSTR", "JPM", "GOOG",
+    "SPCX", "MU", "INTC", "ORCL", "UNH",
+    "DELL", "GS", "IBM", "ARM", "GEV",
+    "MRVL", "SNDK", "NVO", "NOW", "STX",
+    "WDC", "NET", "HOOD", "MRNA", "HPE",
+    "LITE", "BE", "COHR", "NBIS", "RKLB",
+    "CRWV", "CRDO", "RDDT", "ECHO", "CBRS",
+    "SMCI", "SOFI", "IONQ", "GME", "ASTS",
+    "IREN", "FLY", "OUST", "AAOI", "AXTI",
+    "MARA", "FCEL", "RIOT", "CLSK", "LUNR",
+    "POET", "RCAT", "APLD", "TE", "AMC",
+    "INFQ", "WULF", "HIMS", "ONDS", "HIVE",
+    "QBTS", "OKLO", "RGTI", "OSCR", "AVAV",
 }
 ETF_FIRST = {"SPY", "QQQ", "IWM", "DIA", "SOXX"}
 ALLOWED_TIMESPANS = {"M1", "M5", "M15", "M30", "M60", "M240", "D", "W"}
