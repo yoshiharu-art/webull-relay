@@ -437,6 +437,8 @@ class handler(BaseHTTPRequestHandler):
             return self._do_trade(q, t0, mode)
         if mode == "trade_preview":
             return self._do_trade_preview(q, t0)
+        if mode in ("trade_place", "trade_cancel"):
+            return self._do_trade_order(q, t0, mode)
         return self._do_bars(q, t0)
 
     def _do_bars(self, q, t0):
@@ -687,8 +689,8 @@ class handler(BaseHTTPRequestHandler):
                 "error": sanitize(e), "token": tok, "timing": timing})
 
     def _do_trade_preview(self, q, t0):
-        """注文プレビュー（見積り専用）。preview_order だけを呼ぶ。
-        place/replace/cancel はこの中継には存在しない。
+        """注文プレビュー（見積り専用）。見積りの呼び出しだけを
+        行う。
         注文の形は order クエリ（URLエンコードしたJSON）で受ける。"""
         client, source, record, err = self._trade_client_or_error(t0)
         if err is not None:
@@ -725,6 +727,53 @@ class handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send(200, {
                 "mode": "trade_preview", "ok": False,
+                "kind": classify_error(e), "error": sanitize(e),
+                "token": tok, "timing": timing})
+
+    def _do_trade_order(self, q, t0, mode):
+        """発注（出す）と取り消しだけを行う。注文の変更（直し）の
+        口は足さない。解錠の判断は呼び出し側（発注部品）が持つ。"""
+        client, source, record, err = self._trade_client_or_error(t0)
+        if err is not None:
+            return err
+        timing = {"total_ms": int((time.time() - t0) * 1000)}
+        tok = {"source": source, "hash": token_hash(record["token"])}
+        try:
+            account_id = q.get("account_id", [""])[0].strip()
+            if not account_id:
+                return self._send(200, {
+                    "mode": mode, "ok": False, "kind": "bad_request",
+                    "error": "account_id が必要",
+                    "token": tok, "timing": timing})
+            if mode == "trade_place":
+                raw = q.get("order", [""])[0]
+                new_orders = json.loads(raw) if raw else None
+                if not isinstance(new_orders, list) or not new_orders:
+                    return self._send(200, {
+                        "mode": mode, "ok": False, "kind": "bad_request",
+                        "error": "order は1件以上の配列JSON",
+                        "token": tok, "timing": timing})
+                resp = client.order_v3.place_order(account_id, new_orders)
+            else:
+                cid = q.get("client_order_id", [""])[0].strip()
+                if not cid:
+                    return self._send(200, {
+                        "mode": mode, "ok": False, "kind": "bad_request",
+                        "error": "client_order_id が必要",
+                        "token": tok, "timing": timing})
+                resp = client.order_v3.cancel_order(account_id, cid)
+            body = None
+            try:
+                body = resp.json()
+            except Exception:
+                body = getattr(resp, "text", None)
+            return self._send(200, {
+                "mode": mode, "ok": resp.status_code == 200,
+                "status": resp.status_code, "data": body,
+                "token": tok, "timing": timing})
+        except Exception as e:
+            return self._send(200, {
+                "mode": mode, "ok": False,
                 "kind": classify_error(e), "error": sanitize(e),
                 "token": tok, "timing": timing})
 
