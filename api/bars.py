@@ -184,6 +184,28 @@ def build_bypass_client(record):
     return client
 
 
+def build_bypass_trade_client(record):
+    """保管トークンをセットし、SDK初期化を迂回して TradeClient を作る。
+    読み取り専用モード（口座・建玉・未約定注文）からのみ使う。
+    発注系のメソッドはこの中継では一切呼ばない。"""
+    key = "bypass-trade:" + token_hash(record["token"])
+    if key in _clients:
+        return _clients[key]
+    from webull.trade.trade_client import TradeClient
+    from webull.core.http.initializer.client_initializer import (
+        ClientInitializer)
+    api = _base_api(10)
+    api.set_token(record["token"])
+    original = ClientInitializer.initializer
+    ClientInitializer.initializer = staticmethod(lambda api_client: None)
+    try:
+        client = TradeClient(api)
+    finally:
+        ClientInitializer.initializer = original
+    _clients[key] = client
+    return client
+
+
 def build_renew_client():
     """通常のSDK初期化（トークン作成＋確認ポーリング最大45秒）"""
     if "renew" in _clients:
@@ -410,6 +432,9 @@ class handler(BaseHTTPRequestHandler):
             return self._do_option_bars(q, t0)
         if mode == "bars_ext":
             return self._do_bars_ext(q, t0)
+        if mode in ("trade_accounts", "trade_positions",
+                    "trade_open_orders"):
+            return self._do_trade(q, t0, mode)
         return self._do_bars(q, t0)
 
     def _do_bars(self, q, t0):
@@ -563,6 +588,101 @@ class handler(BaseHTTPRequestHandler):
                           "hash": token_hash(record["token"])},
                 "timing": {"total_ms": int((time.time() - t0) * 1000)}})
         return client, source, record, None
+
+    def _trade_client_or_error(self, t0):
+        """(trade_client, source, record, error_response) を返す"""
+        record, source = load_stored_token()
+        if record is None:
+            return None, None, None, self._send(200, {
+                "error": "保管済みトークンがありません",
+                "kind": "token_missing",
+                "token": {"source": None},
+                "timing": {"total_ms": int((time.time() - t0) * 1000)}})
+        try:
+            client = build_bypass_trade_client(record)
+        except Exception as e:
+            return None, None, None, self._send(200, {
+                "error": sanitize(e), "kind": classify_error(e),
+                "token": {"source": source,
+                          "hash": token_hash(record["token"])},
+                "timing": {"total_ms": int((time.time() - t0) * 1000)}})
+        return client, source, record, None
+
+    def _do_trade(self, q, t0, mode):
+        """Trading API の読み取り専用モード（実戦テスト枠の安全装置(c)用）。
+        発注・変更・取消はここでは一切しない。"""
+        client, source, record, err = self._trade_client_or_error(t0)
+        if err is not None:
+            return err
+        timing = {"total_ms": int((time.time() - t0) * 1000)}
+        tok = {"source": source, "hash": token_hash(record["token"])}
+        try:
+            account_id = q.get("account_id", [""])[0].strip() or None
+            accounts = None
+            if mode == "trade_accounts" or account_id is None:
+                resp = client.account_v2.get_account_list()
+                if resp.status_code != 200:
+                    return self._send(200, {
+                        "mode": mode, "ok": False, "kind": "api_error",
+                        "status": resp.status_code,
+                        "error": sanitize(resp.text[:200])
+                        if hasattr(resp, "text") else "api_error",
+                        "token": tok, "timing": timing})
+                accounts = resp.json()
+                if mode == "trade_accounts":
+                    return self._send(200, {
+                        "mode": mode, "ok": True, "data": accounts,
+                        "token": tok, "timing": timing})
+                rows = accounts if isinstance(accounts, list) else \
+                    accounts.get("data") or accounts.get("accounts") or []
+                if rows:
+                    account_id = str(rows[0].get("account_id")
+                                     or rows[0].get("id") or "")
+                if not account_id:
+                    return self._send(200, {
+                        "mode": mode, "ok": False,
+                        "kind": "no_account", "data": accounts,
+                        "token": tok, "timing": timing})
+            if mode == "trade_positions":
+                resp = client.account_v2.get_account_position(account_id)
+                if resp.status_code != 200:
+                    return self._send(200, {
+                        "mode": mode, "ok": False, "kind": "api_error",
+                        "status": resp.status_code, "token": tok,
+                        "timing": timing})
+                return self._send(200, {
+                    "mode": mode, "ok": True, "account_id": account_id,
+                    "data": resp.json(), "token": tok, "timing": timing})
+            # trade_open_orders
+            fn = getattr(client.order_v3, "list_order_open", None)
+            if fn is None:
+                return self._send(200, {
+                    "mode": mode, "ok": False, "kind": "method_missing",
+                    "error": "order_v3.list_order_open がSDKに無い",
+                    "token": tok, "timing": timing})
+            rows, key = [], None
+            for _ in range(MAX_PAGES):
+                resp = fn(account_id, pagination_key=key)
+                if resp.status_code != 200:
+                    return self._send(200, {
+                        "mode": mode, "ok": False, "kind": "api_error",
+                        "status": resp.status_code, "token": tok,
+                        "timing": timing})
+                js = resp.json() or {}
+                page = js.get("data") if isinstance(js, dict) else js
+                if isinstance(page, list):
+                    rows.extend(page)
+                key = js.get("pagination_key") if isinstance(js, dict) \
+                    else None
+                if not key:
+                    break
+            return self._send(200, {
+                "mode": mode, "ok": True, "account_id": account_id,
+                "data": rows, "token": tok, "timing": timing})
+        except Exception as e:
+            return self._send(200, {
+                "mode": mode, "ok": False, "kind": classify_error(e),
+                "error": sanitize(e), "token": tok, "timing": timing})
 
     def _do_contracts(self, q, t0):
         underlying = q.get("underlying", [""])[0].strip().upper()
