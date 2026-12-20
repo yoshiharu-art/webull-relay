@@ -435,6 +435,8 @@ class handler(BaseHTTPRequestHandler):
         if mode in ("trade_accounts", "trade_positions",
                     "trade_open_orders"):
             return self._do_trade(q, t0, mode)
+        if mode == "trade_preview":
+            return self._do_trade_preview(q, t0)
         return self._do_bars(q, t0)
 
     def _do_bars(self, q, t0):
@@ -683,6 +685,48 @@ class handler(BaseHTTPRequestHandler):
             return self._send(200, {
                 "mode": mode, "ok": False, "kind": classify_error(e),
                 "error": sanitize(e), "token": tok, "timing": timing})
+
+    def _do_trade_preview(self, q, t0):
+        """注文プレビュー（見積り専用）。preview_order だけを呼ぶ。
+        place/replace/cancel はこの中継には存在しない。
+        注文の形は order クエリ（URLエンコードしたJSON）で受ける。"""
+        client, source, record, err = self._trade_client_or_error(t0)
+        if err is not None:
+            return err
+        timing = {"total_ms": int((time.time() - t0) * 1000)}
+        tok = {"source": source, "hash": token_hash(record["token"])}
+        try:
+            account_id = q.get("account_id", [""])[0].strip()
+            raw = q.get("order", [""])[0]
+            if not account_id or not raw:
+                return self._send(200, {
+                    "mode": "trade_preview", "ok": False,
+                    "kind": "bad_request",
+                    "error": "account_id と order が必要",
+                    "token": tok, "timing": timing})
+            new_orders = json.loads(raw)
+            if not isinstance(new_orders, list) or not new_orders:
+                return self._send(200, {
+                    "mode": "trade_preview", "ok": False,
+                    "kind": "bad_request",
+                    "error": "order は1件以上の配列JSON",
+                    "token": tok, "timing": timing})
+            resp = client.order_v3.preview_order(account_id, new_orders)
+            body = None
+            try:
+                body = resp.json()
+            except Exception:
+                body = getattr(resp, "text", None)
+            return self._send(200, {
+                "mode": "trade_preview",
+                "ok": resp.status_code == 200,
+                "status": resp.status_code, "data": body,
+                "token": tok, "timing": timing})
+        except Exception as e:
+            return self._send(200, {
+                "mode": "trade_preview", "ok": False,
+                "kind": classify_error(e), "error": sanitize(e),
+                "token": tok, "timing": timing})
 
     def _do_contracts(self, q, t0):
         underlying = q.get("underlying", [""])[0].strip().upper()
