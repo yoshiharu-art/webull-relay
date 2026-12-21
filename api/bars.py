@@ -433,7 +433,7 @@ class handler(BaseHTTPRequestHandler):
         if mode == "bars_ext":
             return self._do_bars_ext(q, t0)
         if mode in ("trade_accounts", "trade_positions",
-                    "trade_open_orders"):
+                    "trade_open_orders", "trade_order_history"):
             return self._do_trade(q, t0, mode)
         if mode == "trade_preview":
             return self._do_trade_preview(q, t0)
@@ -657,6 +657,40 @@ class handler(BaseHTTPRequestHandler):
                 return self._send(200, {
                     "mode": mode, "ok": True, "account_id": account_id,
                     "data": resp.json(), "token": tok, "timing": timing})
+            if mode == "trade_order_history":
+                fn = getattr(client.order_v3, "list_order_history",
+                             None)
+                if fn is None:
+                    return self._send(200, {
+                        "mode": mode, "ok": False,
+                        "kind": "method_missing",
+                        "error": "order_v3.list_order_history が"
+                                 "SDKに無い",
+                        "token": tok, "timing": timing})
+                start_time = q.get("start_time", [""])[0].strip() or None
+                end_time = q.get("end_time", [""])[0].strip() or None
+                rows, key = [], None
+                for _ in range(MAX_PAGES):
+                    resp = fn(account_id, start_time=start_time,
+                              end_time=end_time, pagination_key=key)
+                    if resp.status_code != 200:
+                        return self._send(200, {
+                            "mode": mode, "ok": False,
+                            "kind": "api_error",
+                            "status": resp.status_code, "token": tok,
+                            "timing": timing})
+                    js = resp.json() or {}
+                    page = js.get("data") if isinstance(js, dict) else js
+                    if isinstance(page, list):
+                        rows.extend(page)
+                    key = js.get("pagination_key") \
+                        if isinstance(js, dict) else None
+                    if not key:
+                        break
+                return self._send(200, {
+                    "mode": mode, "ok": True,
+                    "account_id": account_id, "data": rows,
+                    "token": tok, "timing": timing})
             # trade_open_orders
             fn = getattr(client.order_v3, "list_order_open", None)
             if fn is None:
