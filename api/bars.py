@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 ALLOWED_SYMBOLS = {
-    "SPY", "QQQ", "IWM", "DIA", "SOXX",
+    "SPY", "QQQ", "IWM", "DIA", "SOXX", "SPX", "XSP",
     "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL",
     "META", "TSLA", "AMD", "AVGO", "NFLX",
     "PLTR", "COIN", "MSTR", "JPM", "GOOG",
